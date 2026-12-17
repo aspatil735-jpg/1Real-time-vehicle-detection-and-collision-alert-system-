@@ -1,0 +1,118 @@
+clc; clear; close all;
+
+% --- 1. Video & Calibration Settings (Adjust to your setup) ---
+videoFile = 'traffic.mp4';
+v = VideoReader(videoFile);
+fps = v.FrameRate;
+
+metersPerPixel = 0.05;     % Measure a known road distance in pixels to calibrate
+minBlobArea    = 800;      % Filter out small noise/shadows (in pixels)
+thresholdVal   = 0.18;     % Foreground sensitivity (0 to 1)
+
+% --- 2. Capture Static Background Reference (first frame) ---
+bgFrame = im2double(rgb2gray(readFrame(v)));
+bgFrame = imgaussfilt(bgFrame, 2);
+
+prevCentroid = [];
+speedKmh = 0;
+
+% --- 3. Process Frames ---
+while hasFrame(v)
+    currRGB  = readFrame(v);
+    currGray = imgaussfilt(im2double(rgb2gray(currRGB)), 2);
+
+    % Background subtraction & noise cleanup
+    diffImg = abs(currGray - bgFrame);
+    bw      = imbinarize(diffImg, thresholdVal);
+    bw      = imopen(bw, strel('disk', 3));
+    bw      = imclose(bw, strel('disk', 8));
+    bw      = imfill(bw, 'holes');
+    bw      = bwareaopen(bw, minBlobArea);
+
+    % Extract largest moving vehicle blob
+    stats = regionprops(bw, 'Area', 'Centroid', 'BoundingBox');
+    if ~isempty(stats)
+        [~, idx] = max([stats.Area]);
+        currCentroid = stats(idx).Centroid;
+        bbox = stats(idx).BoundingBox;
+
+        if ~isempty(prevCentroid)
+            pixelDist = hypot(currCentroid(1) - prevCentroid(1), ...
+                              currCentroid(2) - prevCentroid(2));
+            realDistMeters = pixelDist * metersPerPixel;
+            speedMps = realDistMeters * fps;
+            speedKmh = speedMps * 3.6;
+        end
+        prevCentroid = currCentroid;
+
+        % Annotate frame
+        labelText = sprintf('%.1f km/h', speedKmh);
+        currRGB = insertObjectAnnotation(currRGB, 'rectangle', bbox, labelText, ...
+            'FontSize', 14, 'LineWidth', 2);
+    else
+        prevCentroid = [];
+    end
+
+    imshow(currRGB);
+    drawnow limitrate;
+end
+
+Mp4 video file
+
+clc;
+clear;
+close all;
+
+% Read input video
+video = VideoReader('1000134719.mp4');
+
+% Load pretrained YOLOv4 detector
+detector = yolov4ObjectDetector('csp-darknet53-coco');
+
+% Create output video
+outputVideo = VideoWriter('Detected_Vehicle.mp4', 'MPEG-4');
+open(outputVideo);
+
+figure;
+
+while hasFrame(video)
+
+    % Read video frame
+    frame = readFrame(video);
+
+    % Detect objects
+    [bboxes, scores, labels] = detect(detector, frame);
+
+    % Select vehicles
+    vehicleClasses = ["car", "truck", "bus", "motorcycle"];
+    idx = ismember(string(labels), vehicleClasses);
+
+    vehicleBoxes = bboxes(idx,:);
+    vehicleScores = scores(idx);
+    vehicleLabels = labels(idx);
+
+    % Draw bounding boxes
+    if ~isempty(vehicleBoxes)
+
+        annotations = compose('%s: %.2f', ...
+            string(vehicleLabels), vehicleScores);
+
+        frame = insertObjectAnnotation( ...
+            frame, 'rectangle', vehicleBoxes, annotations);
+
+    end
+
+    % Display processed frame
+    imshow(frame);
+    title('Real-Time Vehicle Detection');
+    drawnow;
+
+    % Save processed frame
+    writeVideo(outputVideo, frame);
+
+end
+
+% Close output video
+close(outputVideo);
+
+disp('Vehicle detection completed!');
